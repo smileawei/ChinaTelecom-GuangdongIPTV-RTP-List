@@ -34,7 +34,7 @@ rtp://239.77.1.161:5146
 #EXTINF:-1 tvg-name="CCTV-15" group-title="CCTV",CCTV15
 rtp://239.77.1.120:5146
 #EXTINF:-1 tvg-name="CCTV-16" group-title="CCTV",CCTV16
-rtp://239.77.0.18:5146
+rtp://239.77.0.218:5146
 #EXTINF:-1 tvg-name="CCTV-17" group-title="CCTV",CCTV17
 rtp://239.77.1.121:5146
 #EXTINF:-1 tvg-name="世界地理" group-title="CCTV",世界地理
@@ -102,7 +102,7 @@ rtp://239.77.0.182:5146
 #EXTINF:-1 tvg-name="江西卫视" group-title="各省卫视",江西卫视
 rtp://239.77.0.149:5146
 #EXTINF:-1 tvg-name="黑龙江卫视" group-title="各省卫视",黑龙江卫视
-rtp://239.77.1.179:5146
+rtp://239.77.0.124:5146
 #EXTINF:-1 tvg-name="河南卫视" group-title="各省卫视",河南卫视
 rtp://239.77.0.17:5146
 #EXTINF:-1 tvg-name="河北卫视" group-title="各省卫视",河北卫视
@@ -307,8 +307,6 @@ rtp://239.253.43.118:5146
 rtp://239.253.43.119:5146
 #EXTINF:-1 tvg-name="精选频道2" group-title="其他",精选频道2
 rtp://239.77.0.185:5146
-#EXTINF:-1 tvg-name="精选频道3" group-title="其他",精选频道3
-rtp://239.77.0.153:5146
 #EXTINF:-1 tvg-name="PPTV1" group-title="其他",PPTV1
 rtp://239.77.1.183:5146
 #EXTINF:-1 tvg-name="PPTV2" group-title="其他",PPTV2
@@ -323,3 +321,5 @@ rtp://239.77.0.209:5146
 rtp://239.253.43.126:5146
 #EXTINF:-1 tvg-name="精选频道1" group-title="其他",精选频道1
 rtp://239.77.0.186:5146
+#EXTINF:-1 tvg-name="精选频道3" group-title="其他",精选频道3
+rtp://239.77.0.153:5146
