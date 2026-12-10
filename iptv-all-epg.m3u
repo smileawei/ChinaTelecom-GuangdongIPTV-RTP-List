@@ -188,9 +188,9 @@ rtp://239.77.1.218:5146
 #EXTINF:-1 tvg-name="北京卫视" group-title="各省卫视",北京卫视
 rtp://239.77.1.13:5146
 #EXTINF:-1 tvg-name="北京卫视" group-title="各省卫视",北京卫视
-rtp://239.77.0.2:5146
-#EXTINF:-1 tvg-name="北京卫视" group-title="各省卫视",北京卫视
 rtp://239.77.0.3:5146
+#EXTINF:-1 tvg-name="北京卫视" group-title="各省卫视",北京卫视
+rtp://239.77.0.2:5146
 #EXTINF:-1 tvg-name="北京卫视" group-title="各省卫视",北京卫视
 rtp://239.77.1.151:5146
 #EXTINF:-1 tvg-name="北京卫视" group-title="各省卫视",北京卫视
