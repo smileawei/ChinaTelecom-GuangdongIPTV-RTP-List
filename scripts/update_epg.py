@@ -36,6 +36,10 @@ def validate_epg(path, now=None, min_retained_ratio=0.7):
         raise ValueError(f"节目单 XML 无法解析: {exc}") from exc
     if root.tag != "tv":
         raise ValueError("节目单根元素必须是 tv")
+    # display-name 会直接作为 M3U 的双引号属性输出。
+    for name in root.findall("channel/display-name"):
+        if re.search(r'["\r\n]', name.text or ""):
+            raise ValueError("节目单频道名称含有无效字符")
     channels = {channel.get("id") for channel in root.findall("channel") if channel.get("id")}
     if not channels:
         raise ValueError("节目单没有有效频道")
@@ -44,6 +48,7 @@ def validate_epg(path, now=None, min_retained_ratio=0.7):
         raise ValueError("节目单没有节目")
     recent_count = 0
     recent_channels = set()
+    covered_in_12h = set()
     invalid_count = 0
     latest_stop = None
     for programme in programmes:
@@ -62,16 +67,31 @@ def validate_epg(path, now=None, min_retained_ratio=0.7):
         if stop > now and now - timedelta(days=1) <= start <= now + timedelta(days=1):
             recent_count += 1
             recent_channels.add(programme.get("channel"))
+            if stop > now + timedelta(hours=12):
+                covered_in_12h.add(programme.get("channel"))
     if invalid_count / len(programmes) > 0.1:
         raise ValueError(f"节目单无效条目超过 10% ({invalid_count}/{len(programmes)})")
     if not recent_count:
+        if latest_stop and latest_stop <= now:
+            raise ValueError(f"节目单已过期，最后结束于 {latest_stop.isoformat()}")
         raise ValueError("节目单已过期或只有遥远未来的节目，未来 24 小时没有有效节目")
     if len(recent_channels) < len(channels) * min_retained_ratio:
         raise ValueError(f"节目单近期覆盖不足: {len(recent_channels)}/{len(channels)} 个频道有有效节目，"
                          f"最低比例 {min_retained_ratio:.0%}")
     return {"channels": len(channels), "programmes": len(programmes), "recent": recent_count,
             "recent_channels": len(recent_channels), "invalid": invalid_count,
+            "covered_in_12h": len(covered_in_12h),
             "latest_stop": latest_stop.isoformat()}
+
+
+def check_epg(path, now=None, min_retained_ratio=0.7):
+    """检查已发布的文件。提前告警不影响上游更新的接收条件。"""
+    summary = validate_epg(path, now=now, min_retained_ratio=min_retained_ratio)
+    covered = summary["covered_in_12h"]
+    if covered < summary["channels"] * min_retained_ratio:
+        raise ValueError(f"节目单即将过期或覆盖不足，只有 {covered}/{summary['channels']} "
+                         f"个频道的近期节目延续到 12 小时后，最后结束于 {summary['latest_stop']}")
+    return summary
 
 
 def update_epg(source, destination, now=None, min_retained_ratio=0.7):
@@ -116,11 +136,23 @@ def update_epg(source, destination, now=None, min_retained_ratio=0.7):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="待验证的上游 epg.xml")
-    parser.add_argument("destination", type=Path, help="本地 epg.xml 路径")
+    parser.add_argument("--check", action="store_true", help="只检查现有节目单有效期并提前 12 小时告警")
+    parser.add_argument("source", type=Path, help="待验证的 epg.xml 路径")
+    parser.add_argument("destination", type=Path, nargs="?", help="更新时写入的本地 epg.xml 路径")
     parser.add_argument("--min-retained-ratio", type=float, default=0.7,
                         help="频道数量和近期有效频道的最低保留比例，默认 0.7")
     args = parser.parse_args()
+    if (args.check and args.destination) or (not args.check and not args.destination):
+        parser.error("只读检查请使用 --check 文件，更新请提供源文件和目标文件")
+    if args.check:
+        stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        try:
+            summary = check_epg(args.source, min_retained_ratio=args.min_retained_ratio)
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"[EPG 监控] {stamp} 告警: {exc}\n")
+        print(f"[EPG 监控] {stamp} 正常，{summary['recent_channels']}/{summary['channels']} "
+              f"个频道有近期节目，最后结束于 {summary['latest_stop']}")
+        return
     try:
         changed, summary = update_epg(args.source, args.destination,
                                       min_retained_ratio=args.min_retained_ratio)

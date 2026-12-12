@@ -41,6 +41,8 @@ def build_crontab(current, work_dir):
         BEGIN,
         "# 每天 06:00 同步上游频道与节目单，并全量检测更新（使用系统时区）。",
         f"0 6 * * * {quote(entrypoint)} --rescan >> {quote(work_dir / 'cron.log')} 2>&1",
+        "# 每 6 小时独立检查本地节目单，更新流程失败时也能发现节目过期。",
+        f"30 */6 * * * {quote(entrypoint)} --check-epg >> {quote(work_dir / 'cron.log')} 2>&1",
         END,
     ]
     prefix = "\n".join(retained).rstrip()

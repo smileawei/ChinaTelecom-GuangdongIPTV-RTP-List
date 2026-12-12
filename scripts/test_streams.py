@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime
+from fractions import Fraction
 from pathlib import Path
 
 UDPXY_BASE = "http://10.220.10.1:5140/rtp"
@@ -146,11 +147,11 @@ def normalize_channel_name(name):
         return "CCTV4K"
     if re.match(r"(?i)^广东\s*4K", name):
         return "广东4K"
+    norm = re.sub(r"[（(][^)）]*[)）]", "", name).strip()
+    # 先去掉包含清晰度词的完整后缀，避免留下 “-1M开机”。
+    norm = re.sub(r"(?:-1M开机标清|时移专用|-?测试|-精选)+$", "", norm)
     norm = re.sub(r"4K超高清|超高清|高清|标清|超清|4K超|FHD|HD|SD|4K|25P",
-                  "", name, flags=re.IGNORECASE)
-    for suffix in ["超���", "时移专用", "-测��", "-1M开机标清", "-精选"]:
-        norm = norm.replace(suffix, "")
-    norm = re.sub(r"[（(][^)）]*[)）]", "", norm)
+                  "", norm, flags=re.IGNORECASE)
     norm = re.sub(r"(CCTV|CETV|HZTV|PPTV)-(\d)", r"\1\2", norm, flags=re.IGNORECASE)
     norm = norm.strip() or name
     return {"央视精品": "央视文化精品"}.get(norm, norm)
@@ -167,6 +168,11 @@ def channel_identity(name, tvg_name=""):
 def normalize_for_match(name):
     norm = normalize_channel_name(name).upper().replace("-", "").replace(" ", "")
     return norm.replace("频道", "").strip()
+
+
+# 仅用于节目单匹配，保留直播列表中的原频道名。
+EPG_ALIASES = {"海南卫视": "旅游卫视", "珠海": "珠海-1"}
+
 
 # 卫视热门程度排序（越靠前越热门）
 SATELLITE_TV_POPULARITY = [
@@ -246,18 +252,38 @@ def parse_iptv_json(path):
     return result
 
 
-def parse_probe_txt(path):
-    """解析 probe.txt，返回 {addr: quality_str}"""
-    result = {}
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            parts = line.split("\t")
-            if len(parts) >= 2:
-                result[parts[0]] = parts[1]
-    return result
+HDR_TRANSFER = {"arib-std-b67": "HLG", "smpte2084": "PQ"}
+
+
+def positive_int(value):
+    """ffprobe 的可选数值字段可能缺失或为 N/A。"""
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def video_depth(stream):
+    depth = positive_int(stream.get("bits_per_raw_sample"))
+    if depth:
+        return depth
+    # 常见 IPTV 像素格式。Main 10 是编码档次，不能证明实际位深或 HDR。
+    fmt = stream.get("pix_fmt") or ""
+    match = re.fullmatch(r"(?:yuva?\d{3}p|gbra?p|p[024])(\d{1,2})(?:le|be)", fmt)
+    if match:
+        return int(match[1])
+    return 8 if re.fullmatch(r"yuvj?\d{3}p|nv12|nv21|gbrp", fmt) else 0
+
+
+def video_fps(stream):
+    for field in ("avg_frame_rate", "r_frame_rate"):
+        try:
+            rate = Fraction(stream.get(field, ""))
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+        if rate > 0:
+            return round(float(rate), 3)
+    return 0
 
 
 def ffprobe_stream(addr, proxy_url=UDPXY_BASE):
@@ -293,10 +319,13 @@ def ffprobe_stream(addr, proxy_url=UDPXY_BASE):
                 has_video = True
                 video_info = {
                     "codec": s.get("codec_name", "unknown"),
-                    "width": s.get("width", 0),
-                    "height": s.get("height", 0),
+                    "width": positive_int(s.get("width")),
+                    "height": positive_int(s.get("height")),
                     "profile": s.get("profile", ""),
-                    "bit_rate": int(s.get("bit_rate", 0) or 0),
+                    "color_transfer": s.get("color_transfer", ""),
+                    "bit_depth": video_depth(s),
+                    "fps": video_fps(s),
+                    "bit_rate": positive_int(s.get("bit_rate")),
                 }
             elif s.get("codec_type") == "audio" and not has_audio:
                 has_audio = True
@@ -304,12 +333,8 @@ def ffprobe_stream(addr, proxy_url=UDPXY_BASE):
                     "codec": s.get("codec_name", "unknown"),
                     "channels": s.get("channels", 0),
                     "sample_rate": s.get("sample_rate", ""),
-                    "bit_rate": int(s.get("bit_rate", 0) or 0),
+                    "bit_rate": positive_int(s.get("bit_rate")),
                 }
-
-        # 尝试从 format 获取总码率作为备用
-        fmt = data.get("format", {})
-        total_bitrate = int(fmt.get("bit_rate", 0) or 0)
 
         if not has_video or not has_audio:
             missing = "视频" if not has_video else "音频"
@@ -331,8 +356,10 @@ def ffprobe_stream(addr, proxy_url=UDPXY_BASE):
         if vcodec in ("cavs", "avs2", "avs", "avs3"):
             return addr, None, f"播放器不支持的视频编码: {vcodec}"
 
-        # 综合码率：优先用 format 总码率，否则用视频+音频码率之和
-        bitrate = total_bitrate or (video_info.get("bit_rate", 0) + audio_info.get("bit_rate", 0))
+        # 仅记录容器报告的总码率。直播流常常不提供此值。
+        bitrate = positive_int(data.get("format", {}).get("bit_rate"))
+        if bitrate <= audio_info["bit_rate"]:
+            bitrate = 0
 
         return addr, {
             "video": video_info,
@@ -348,24 +375,21 @@ def ffprobe_stream(addr, proxy_url=UDPXY_BASE):
         return addr, None, f"{type(exc).__name__}: {exc}"
 
 
+def is_filtered_channel(name):
+    """单独过滤原始源名称和归一化频道名，避免共用 tvg-name 时混入广告或海外版。"""
+    name_upper = name.upper()
+    filter_keywords = ("IPTV广告", "收视指南", "购物", "广东移动", "南国都市",
+                       "中文国际欧洲", "中文国际美洲")
+    return ("CGTN" in name_upper or name_upper == "EBU" or name == "茶"
+            or name.startswith("Unknown@") or any(k in name for k in filter_keywords))
+
+
 def classify_channel(name, group):
     """根据频道名和分组分类"""
+    if is_filtered_channel(name):
+        return None
+
     name_upper = name.upper()
-
-    # 过滤 CGTN
-    if "CGTN" in name_upper:
-        return None
-
-    # 过滤低价值频道
-    filter_keywords = ["IPTV广告", "收视指南", "购物", "广东移动", "南国都市"]
-    if any(k in name for k in filter_keywords):
-        return None
-    if name_upper == "EBU" or name == "茶" or name.startswith("Unknown@"):
-        return None
-    # 过滤 CCTV 海外版
-    if "中文国际欧洲" in name or "中文国际美洲" in name:
-        return None
-
     # CCTV 主频道
     if "CCTV" in name_upper:
         return "CCTV"
@@ -429,6 +453,25 @@ def classify_channel(name, group):
 def quality_sort_key(quality):
     """质量排序 key，值越大越好"""
     return {"4K": 4, "FHD": 3, "HD": 2, "SD": 1}.get(quality, 0)
+
+
+def source_sort_key(entry):
+    """优先稳定的视频属性，帧率和视频码率分档，最后按组播地址升序。"""
+    video = entry["video"]
+    hdr = video.get("color_transfer") in HDR_TRANSFER
+    depth = video.get("bit_depth", 0)
+    main10 = not depth and video.get("profile") == "Main 10"
+    fps = video.get("fps", 0)
+    fps_tier = min((0, 15, 24, 25, 30, 50, 60, 100, 120), key=lambda n: abs(n - fps))
+    mbps = (positive_int(video.get("bit_rate")) + 500_000) // 1_000_000
+    address = tuple(int(n) for n in re.findall(r"\d+", entry["addr"]))
+    return (-video.get("height", 0), -video.get("width", 0), -hdr, -depth, -main10,
+            -fps_tier, -mbps, address, entry["addr"])
+
+
+def format_bitrate(value):
+    rate = positive_int(value)
+    return f"{rate // 1000} kbps" if rate else "未知"
 
 
 def run(args):
@@ -496,6 +539,10 @@ def run(args):
                 if done % 20 == 0 or done == len(pending):
                     print(f"  进度: {done}/{len(pending)} ...", flush=True)
     results = {addr: cache_entries[addr]["info"] for addr in all_addrs}
+    # 修正复用旧缓存时由单独音频码率填充的总码率，不改变检测时间。
+    for info in results.values():
+        if info and positive_int(info.get("bitrate")) <= positive_int(info["audio"].get("bit_rate")):
+            info["bitrate"] = 0
     ok_count = sum(info is not None for info in results.values())
     fail_count = total - ok_count
     print(f"  测试完成: {ok_count} 可用, {fail_count} 不可用")
@@ -509,11 +556,16 @@ def run(args):
     print("\n[3/4] 去重与分类...")
     # Group by normalized channel name
     name_groups = defaultdict(list)
+    # 使用所有候选源的分组信息，避免源的排序或临时离线改变频道分类。
+    channel_groups = defaultdict(set)
     for addr, info in results.items():
+        ch = addr_map.get(addr, {})
+        if is_filtered_channel(ch.get("name", "")):
+            continue
+        norm_key = channel_identity(ch.get("name", addr), ch.get("tvg_name", ""))
+        channel_groups[norm_key].add(ch.get("group", ""))
         if info is None:
             continue
-        ch = addr_map.get(addr, {})
-        norm_key = channel_identity(ch.get("name", addr), ch.get("tvg_name", ""))
         name_groups[norm_key].append({
             "addr": addr,
             "name": ch.get("name", ""),
@@ -525,12 +577,11 @@ def run(args):
             "audio": info["audio"],
         })
 
-    # For each group, sort all entries by quality desc then bitrate desc
-    # Keep best for result.m3u, keep all for aggregated version
+    # 每个频道按视频质量选源，聚合版沿用相同顺序。
     best_channels = []
     all_channels_grouped = {}  # norm_name -> sorted entries list
     for norm_name, entries in name_groups.items():
-        entries.sort(key=lambda x: (quality_sort_key(x["quality"]), x["bitrate"]), reverse=True)
+        entries.sort(key=source_sort_key)
         for e in entries:
             e["norm_name"] = norm_name
         best = entries[0].copy()
@@ -550,7 +601,8 @@ def run(args):
         "其他": [],
     }
     for ch in best_channels:
-        cat = classify_channel(ch["name"], ch["group"])
+        name = ch["norm_name"]
+        cat = classify_channel(name, " ".join(sorted(channel_groups[name])))
         if cat is None:
             continue  # 过滤掉的频道（如 CGTN）
         categories[cat].append(ch)
@@ -623,12 +675,20 @@ def run(args):
                     a = ch["audio"]
                     quality_tag = f"[{ch['quality']}]"
                     res_str = f"{v['width']}x{v['height']}" if v['width'] else "N/A"
-                    br = ch.get("bitrate", 0)
-                    br_str = f"{br // 1000}kbps" if br else "N/A"
+                    details = [v["codec"], res_str]
+                    if v.get("bit_depth"):
+                        details.append(f"{v['bit_depth']}bit")
+                    if v.get("color_transfer") in HDR_TRANSFER:
+                        details.append(HDR_TRANSFER[v["color_transfer"]])
+                    if v.get("fps"):
+                        details.append(f"{v['fps']:g}fps")
                     f.write(
                         f"  {quality_tag:6s} {ch['norm_name']}\n"
                         f"         地址: {ch['addr']}\n"
-                        f"         视频: {v['codec']} {res_str} | 音频: {a['codec']} {a['channels']}ch | 码率: {br_str}\n"
+                        f"         视频: {' '.join(details)} | 音频: {a['codec']} {a['channels']}ch\n"
+                        f"         视频码率: {format_bitrate(v.get('bit_rate'))} | "
+                        f"音频码率: {format_bitrate(a.get('bit_rate'))} | "
+                        f"总码率: {format_bitrate(ch['bitrate'])}\n"
                     )
                     if ch["alt_count"] > 0:
                         f.write(f"         (还有 {ch['alt_count']} 个备用地址)\n")
@@ -676,6 +736,9 @@ def run(args):
                 if nn in epg_norm:
                     epg_map[norm_name] = epg_norm[nn]
                     continue
+                alias = EPG_ALIASES.get(norm_name)
+                if alias in epg_channels:
+                    epg_map[norm_name] = (epg_channels[alias], alias)
 
         previous_epg = output_dir / "result_epg.m3u"
         if not previous_epg.exists():
@@ -718,7 +781,7 @@ def run(args):
                     )
                     f.write(f'rtp://{ch["addr"]}\n')
 
-        # result_all.m3u — 聚合版，同一频道所有可用源都列出，按清晰度和码率排序
+        # result_all.m3u — 聚合版，同一频道所有可用源都列出，首选源在前
         with outputs.open(f"{output_dir}/result_all.m3u", "w", encoding="utf-8") as f:
             f.write(f'#EXTM3U x-tvg-url="{epg_url}" name="广东电信IPTV可用频道(聚合)"\n')
             for cat in cat_order:
