@@ -648,9 +648,9 @@ rtp://239.77.0.226:5146
 #EXTINF:-1 tvg-name="国学" group-title="其他",国学
 rtp://239.77.1.105:5146
 #EXTINF:-1 tvg-name="汽摩" group-title="其他",汽摩
-rtp://239.77.0.209:5146
-#EXTINF:-1 tvg-name="汽摩" group-title="其他",汽摩
 rtp://239.77.1.205:5146
+#EXTINF:-1 tvg-name="汽摩" group-title="其他",汽摩
+rtp://239.77.0.209:5146
 #EXTINF:-1 tvg-name="环球奇观" group-title="其他",环球奇观
 rtp://239.77.1.198:5146
 #EXTINF:-1 tvg-name="环球奇观" group-title="其他",环球奇观
